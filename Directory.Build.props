@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <Deterministic>true</Deterministic>
+    <!-- NativeAOT 10.0.13 is affected by CVE-2026-111497. -->
+    <RuntimeFrameworkVersion Condition="'$(PublishAot)' == 'true' and '$(RuntimeFrameworkVersion)' == ''">10.0.14</RuntimeFrameworkVersion>
+  </PropertyGroup>
+</Project>

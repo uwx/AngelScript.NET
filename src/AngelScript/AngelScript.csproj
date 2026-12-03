@@ -1,0 +1,21 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <AngelScriptGenerateOpcodeMetadata>true</AngelScriptGenerateOpcodeMetadata>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AngelScript.NativeCompiler" />
+    <InternalsVisibleTo Include="AngelScript.Tests" />
+    <InternalsVisibleTo Include="AngelScript.Benchmarks" />
+    <ProjectReference Include="../AngelScript.Generators/AngelScript.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <AdditionalFiles Include="../../native/vendor/sdk/angelscript/include/angelscript.h" />
+    <CompilerVisibleProperty Include="AngelScriptGenerateOpcodeMetadata" />
+  </ItemGroup>
+
+</Project>

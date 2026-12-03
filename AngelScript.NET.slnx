@@ -1,0 +1,18 @@
+<Solution>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/AngelScript.Benchmarks/AngelScript.Benchmarks.csproj" />
+    <Project Path="benchmarks/AngelScript.EngineComparison/AngelScript.EngineComparison.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/AngelScript.Smoke/AngelScript.Smoke.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/AngelScript.Generators/AngelScript.Generators.csproj" />
+    <Project Path="src/AngelScript.NativeCompiler/AngelScript.NativeCompiler.csproj" />
+    <Project Path="src/AngelScript/AngelScript.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AngelScript.Generators.Tests/AngelScript.Generators.Tests.csproj" />
+    <Project Path="tests/AngelScript.Tests/AngelScript.Tests.csproj" />
+  </Folder>
+</Solution>

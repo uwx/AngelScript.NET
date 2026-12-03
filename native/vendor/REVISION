@@ -1,0 +1,15 @@
+codecat/angelscript-mirror
+c81df254037524b18cd41a57805cfec76acd05bf
+AngelScript 2.38.0
+
+Local changes: sdk/angelscript/source/as_builder.cpp and as_compiler.cpp
+permit primitive/POD inout declarations with unsafe references disabled,
+restrict their arguments to mutable, non-temporary local variables or direct
+forwarding of checked primitive reference parameters, and reject reference
+returns that could expose those locals or reference parameters.
+as_compiler.cpp and as_scriptfunction.h also retain jump-table extents for
+image validation without changing native executable bytecode.
+as_context.cpp additionally counts native context executions when built with
+ASNET_CONTEXT_INSTRUMENTATION for the bridge's execution-independence smoke
+check. The reference oracle uses a separate, uninstrumented upstream library.
+These are AngelScript.NET compiler changes, not part of the upstream revision.
