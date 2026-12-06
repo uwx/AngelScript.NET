@@ -40,17 +40,20 @@ internal sealed unsafe class Utf8StringStorage : IDisposable
     private static int LengthOf(Buffer* buffer) => buffer == null ? 0 : buffer->Length;
     private static ReadOnlySpan<byte> Bytes(Buffer* buffer) => buffer == null ? ReadOnlySpan<byte>.Empty : new(Data(buffer), buffer->Length);
 
-    private Buffer* Allocate(int length)
+    private Buffer* Allocate(int length) => Allocate(length, length);
+
+    private Buffer* Allocate(int length, int capacity)
     {
         if (length == 0) return null;
-        var buffer = (Buffer*)NativeMemory.Alloc(checked((nuint)sizeof(Buffer) + (nuint)length));
+        var buffer = (Buffer*)NativeMemory.Alloc(checked((nuint)sizeof(Buffer) + (nuint)capacity));
         if (buffer == null) throw new OutOfMemoryException();
         buffer->Previous = null;
         buffer->Next = first;
-        buffer->Length = buffer->Capacity = length;
+        buffer->Length = length;
+        buffer->Capacity = capacity;
         if (first != null) first->Previous = buffer;
         first = buffer;
-        allocations?.Allocated((nuint)sizeof(Buffer) + (nuint)length);
+        allocations?.Allocated((nuint)sizeof(Buffer) + (nuint)capacity);
         ActiveBuffers++;
         return buffer;
     }
@@ -113,9 +116,17 @@ internal sealed unsafe class Utf8StringStorage : IDisposable
         return ref Data(buffer)[index];
     }
 
+    // The slot's buffer is reused when it can hold the value; bytes may alias it.
     internal void Assign(void* slot, ReadOnlySpan<byte> bytes)
     {
         CheckDisposed();
+        Buffer* current = Get(slot);
+        if (current != null && bytes.Length != 0 && bytes.Length <= current->Capacity)
+        {
+            bytes.CopyTo(new Span<byte>(Data(current), bytes.Length));
+            current->Length = bytes.Length;
+            return;
+        }
         Buffer* value = Allocate(bytes.Length);
         if (value != null) bytes.CopyTo(new Span<byte>(Data(value), bytes.Length));
         Replace(slot, value);
@@ -127,12 +138,22 @@ internal sealed unsafe class Utf8StringStorage : IDisposable
         if (destination != source) Assign(destination, Bytes(Get(source)));
     }
 
+    // Appending to the destination itself grows its buffer geometrically and
+    // writes in place when capacity allows, so repeated += is amortized.
     internal void Concatenate(void* destination, void* left, void* right)
     {
         CheckDisposed();
         ReadOnlySpan<byte> a = Bytes(Get(left)), b = Bytes(Get(right));
         int length = checked(a.Length + b.Length);
-        Buffer* value = Allocate(length);
+        Buffer* target = Get(destination);
+        bool append = destination == left;
+        if (append && target != null && length <= target->Capacity)
+        {
+            b.CopyTo(new Span<byte>(Data(target) + a.Length, b.Length));
+            target->Length = length;
+            return;
+        }
+        Buffer* value = Allocate(length, append ? Math.Max(length, (int)Math.Min(int.MaxValue, 2L * a.Length)) : length);
         if (value != null)
         {
             var result = new Span<byte>(Data(value), length);

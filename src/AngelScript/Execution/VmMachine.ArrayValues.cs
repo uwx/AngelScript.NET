@@ -141,13 +141,24 @@ internal sealed unsafe partial class VmMachine
 
     private object BeginArrayCollectorRelease(nint handle) => BeginArrayRelease(handle, true);
 
+    // Shared token for releases that finished synchronously or released nothing.
+    private static readonly ArrayReleaseContinuation CompletedArrayRelease = new(null);
+
     private object BeginArrayRelease(nint handle, bool collector)
     {
         var heap = arrays ?? throw new InvalidOperationException("Standard array storage is not registered.");
         var storage = collector ? heap.DetachForVmCollectorRelease(handle) : heap.DetachForVmRelease(handle);
-        var scope = storage?.BeginRelease(0, storage.Length) ?? default;
-        var item = new ArrayReleaseContinuation(storage) { Handle = handle, End = storage?.Length ?? 0, Scope = scope };
-        if (storage != null) arrayReleases.Add(item);
+        if (storage == null) return CompletedArrayRelease;
+        // Primitive elements release nothing, so the continuation would finish
+        // at the next boundary without running script; finish it now instead.
+        if (storage.ElementType.Kind is not (VmArrayElementKind.Object or VmArrayElementKind.Handle))
+        {
+            heap.FinishVmRelease(handle, storage);
+            return CompletedArrayRelease;
+        }
+        var scope = storage.BeginRelease(0, storage.Length);
+        var item = new ArrayReleaseContinuation(storage) { Handle = handle, End = storage.Length, Scope = scope };
+        arrayReleases.Add(item);
         return item;
     }
 
@@ -161,10 +172,9 @@ internal sealed unsafe partial class VmMachine
         return item;
     }
 
-    private bool TryBeginArrayRemoval(LinkedFunction function)
+    private bool TryBeginArrayRemoval(VmArrayOperations.Operation operation)
     {
-        if (arrays == null || function.Image.System is not { } system ||
-            !VmArrayOperations.TryGetOperation(system.Id, out var operation) ||
+        if (arrays == null ||
             operation is not (VmArrayOperations.Operation.Resize or VmArrayOperations.Operation.RemoveAt or
                 VmArrayOperations.Operation.RemoveLast or VmArrayOperations.Operation.RemoveRange)) return false;
         uint* args = State.StackPointer;
@@ -255,10 +265,9 @@ internal sealed unsafe partial class VmMachine
         return false;
     }
 
-    private bool TryBeginArrayValues(LinkedFunction function)
+    private bool TryBeginArrayValues(VmArrayOperations.Operation operation)
     {
-        if (arrays == null || function.Image.System is not { } system ||
-            !VmArrayOperations.TryGetOperation(system.Id, out var operation)) return false;
+        if (arrays == null) return false;
         uint* p = State.StackPointer;
         bool factory = operation is VmArrayOperations.Operation.FactoryLength or VmArrayOperations.Operation.FactoryValue or VmArrayOperations.Operation.ListFactory;
         VmArrayStorage storage;
@@ -407,7 +416,7 @@ internal sealed unsafe partial class VmMachine
             {
                 var constructor = State.Image.GetFunction(item.Type.Image.Behaviours[3]);
                 if (constructor.Image.Code != null || !constructor.Image.HasThis ||
-                    constructor.Image.ReturnOnStack || ArgumentWords(constructor.Image) != 2)
+                    constructor.Image.ReturnOnStack || constructor.ArgumentWords != 2)
                     throw new InvalidDataException($"Invalid host value constructor: {constructor.Image.Declaration}.");
                 // A system call in a template factory stub has already popped
                 // its arguments. They still belong to the caller until RET.
@@ -653,7 +662,7 @@ internal sealed unsafe partial class VmMachine
         if (function.Image.Kind is 2 or 3) function = ResolveVirtual(function, receiver) ?? throw new InvalidOperationException("Null pointer access");
         var code = function.Image.Code ?? throw new InvalidDataException($"Array value callback is not script code: {function.Image.Declaration}.");
         uint words = assign ? 4u : 0u;
-        if (ArgumentWords(function.Image) != words) throw new InvalidDataException($"Invalid array value callback layout: {function.Image.Declaration}.");
+        if (function.ArgumentWords != words) throw new InvalidDataException($"Invalid array value callback layout: {function.Image.Declaration}.");
         if (frames.Count + 1 >= maxCallDepth || !stack.TryReserve(State.SegmentIndex, State.StackPointer, 0,
             checked((uint)code.StackNeeded + words), out int segment, out uint* end))
         { State.Fail("Stack overflow"); return false; }

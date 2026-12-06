@@ -478,6 +478,8 @@ internal sealed class LinkedType(int denseId, nint cell, ImageType image)
     internal int[] PropertyTypes { get; set; } = [];
 }
 
+internal sealed record VirtualTarget(LinkedType ReceiverType, LinkedFunction Target);
+
 internal sealed class LinkedFunction(int denseId, nint cell, nint code, int codeWords, int systemTarget,
     ImageFunction image, ModuleImage sourceImage, VmHostBinding? hostBinding = null)
 {
@@ -485,10 +487,20 @@ internal sealed class LinkedFunction(int denseId, nint cell, nint code, int code
     internal nint Cell { get; } = cell;
     internal nint Code { get; } = code;
     internal int CodeWords { get; } = codeWords;
+    // Frame shape read on every script call; fixed by the declaration.
+    internal uint ArgumentWords { get; } = checked((uint)image.ArgumentSpace + (image.HasThis ? 2u : 0u) + (image.ReturnOnStack ? 2u : 0u));
+    internal uint StackNeeded { get; } = checked((uint)(image.Code?.StackNeeded ?? 0));
+    internal uint VariableSpace { get; } = image.Code?.VariableSpace ?? 0;
     internal int SystemTarget { get; } = systemTarget;
     internal VmHostBinding? HostBinding { get; } = hostBinding;
     internal VmHostCallLayout? HostLayout { get; } = image.System?.Kind == 1 ? new VmHostCallLayout(image, sourceImage) : null;
     internal int[]? IndirectCallSignatures { get; set; }
+    // Resolved by the VM on first invocation of a system function; type and
+    // identity tables are engine-wide, so the route is valid for every context.
+    internal VmHostRoute? HostRoute { get; set; }
+    // Last receiver type and override resolved for this virtual or interface
+    // method; replaced as a unit so a reader never sees a mismatched pair.
+    internal VirtualTarget? VirtualCache { get; set; }
     // Zero denotes an unbound imported function. Updated only at publication.
     internal int ImportTarget { get; set; }
     internal ImageFunction Image { get; } = image;

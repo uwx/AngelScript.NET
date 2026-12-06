@@ -169,7 +169,7 @@ internal sealed unsafe partial class VmMachine
     private void StartAssignmentCall(ObjectAssignment work, LinkedFunction function)
     {
         var image = function.Image;
-        if (!image.HasThis || image.ReturnOnStack || image.Parameters.Length != 1 || ArgumentWords(image) != 4)
+        if (!image.HasThis || image.ReturnOnStack || image.Parameters.Length != 1 || function.ArgumentWords != 4)
             throw new InvalidDataException($"Invalid assignment call layout: {image.Declaration}.");
         if (frames.Count + 1 >= maxCallDepth || !stack.TryReserve(State.SegmentIndex, State.StackPointer, 0,
             checked((uint)(image.Code?.StackNeeded ?? 0) + 6), out int segment, out uint* end))

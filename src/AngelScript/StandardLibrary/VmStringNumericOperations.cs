@@ -39,7 +39,7 @@ internal static unsafe class VmStringNumericOperations
 
     internal static bool Supports(ulong id) => operations.ContainsKey(id);
 
-    internal static void Invoke(VmState state, LinkedFunction function, Utf8StringStorage strings)
+    internal static void Invoke(VmState state, LinkedFunction function, Utf8StringStorage strings, int receiverSize)
     {
         if (function.Image.System is not { Kind: 3 } system || !operations.TryGetValue(system.Id, out var operation))
             throw new InvalidOperationException($"Unsupported standard library operation: {function.Image.Declaration}.");
@@ -68,9 +68,7 @@ internal static unsafe class VmStringNumericOperations
         if (operation.Action != Action.Append)
         {
             destination = (void*)VmState.Read<nuint>(args + 2);
-            int slotSize = 0;
-            foreach (var type in state.Image.Image.Types)
-                if (type.Id == function.Image.ObjectType) { slotSize = type.Size; break; }
+            int slotSize = receiverSize;
             if (slotSize < sizeof(nint)) throw new InvalidOperationException("Invalid string slot size.");
             Utf8StringStorage.Initialize(destination, slotSize);
         }

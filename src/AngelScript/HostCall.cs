@@ -5,8 +5,9 @@ namespace AngelScript;
 /// <summary>A stack-only view of a managed host invocation.</summary>
 public unsafe ref struct HostCall
 {
-    private VmHostCall call;
-    internal HostCall(VmHostCall call) => this.call = call;
+    // Refers to the dispatcher's call record instead of copying it per call.
+    private ref VmHostCall call;
+    internal HostCall(ref VmHostCall call) => this.call = ref call;
     public object? Target => ((HostBindingTarget)call.Target!).Target;
     public T GetArgument<T>(int index) where T : unmanaged => call.GetArgument<T>(index);
     public ref T GetArgumentReference<T>(int index) where T : unmanaged => ref call.GetArgumentReference<T>(index);
@@ -24,7 +25,7 @@ internal sealed unsafe class HostBindingTarget(delegate* managed<ref HostCall, v
     internal static void Dispatch(ref VmHostCall call)
     {
         var target = (HostBindingTarget)call.Target!;
-        var view = new HostCall(call);
+        var view = new HostCall(ref call);
         target.Invoke(ref view);
     }
 }

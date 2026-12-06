@@ -174,7 +174,7 @@ internal sealed unsafe partial class VmMachine : IDisposable
         externalAssignment = null;
         abortAfterDestructors = false;
         prepared = true;
-        uint arguments = ArgumentWords(function.Image);
+        uint arguments = function.ArgumentWords;
         uint returnWords = 0;
         if (function.Image.ReturnOnStack)
         {
@@ -296,6 +296,9 @@ internal sealed unsafe partial class VmMachine : IDisposable
         return State.Status == VmRunStatus.Running;
     }
 
+    // Out of line: building the message inside the dispatcher would add a string
+    // format, an allocation and their temporaries to its already huge frame.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private InvalidDataException UnknownOpcode() => new($"No managed opcode handler for {(VmOpcode)(byte)State.Instruction} at {State.Function.Image.Declaration} DWORD {State.Pc}.");
 
     // Cleanup has its own exception and destructor-boundary processing.
@@ -343,57 +346,55 @@ internal sealed unsafe partial class VmMachine : IDisposable
 
     private void Enter(LinkedFunction function)
     {
-        ImageCode code = function.Image.Code ?? throw new InvalidDataException("A script call targets a non-script function.");
+        var s = State;
+        if (function.Image.Code is null) throw new InvalidDataException("A script call targets a non-script function.");
         if (frames.Count + 1 >= maxCallDepth)
         {
             pendingCleanup = function;
-            State.Fail("Stack overflow");
+            s.Fail("Stack overflow");
             return;
         }
-        uint arguments = ArgumentWords(function.Image);
-        if (!stack.TryReserve(State.SegmentIndex, State.StackPointer, arguments, checked((uint)code.StackNeeded), out int segment, out uint* fp))
+        if (!stack.TryReserve(s.SegmentIndex, s.StackPointer, function.ArgumentWords, function.StackNeeded, out int segment, out uint* fp))
         {
             pendingCleanup = function;
-            State.Fail("Stack overflow");
+            s.Fail("Stack overflow");
             return;
         }
-        try { frames.Add(new Frame(State.Function, State.Pc, State.FramePointer, State.StackPointer, State.SegmentIndex)); }
-        catch (OutOfMemoryException) { pendingCleanup = function; State.Fail("Stack overflow"); return; }
-        State.Function = function;
-        State.Pc = 0;
-        State.SegmentIndex = segment;
-        State.FramePointer = fp;
-        State.StackPointer = fp - code.VariableSpace;
-        ClearHeapLocals(function, fp);
+        try { frames.Add(new Frame(s.Function, s.Pc, s.FramePointer, s.StackPointer, s.SegmentIndex)); }
+        catch (OutOfMemoryException) { pendingCleanup = function; s.Fail("Stack overflow"); return; }
+        s.Function = function;
+        s.Pc = 0;
+        s.SegmentIndex = segment;
+        s.FramePointer = fp;
+        s.StackPointer = fp - function.VariableSpace;
+        if (function.HeapLocalOffsets.Length != 0) ClearHeapLocals(function, fp);
     }
 
     private void Return(ushort words)
     {
-        if (frames.Count == 0) { State.Status = VmRunStatus.Finished; return; }
+        var s = State;
         int index = frames.Count - 1;
+        if (index < 0) { s.Status = VmRunStatus.Finished; return; }
         Frame frame = frames[index];
         frames.RemoveAt(index);
-        State.Function = frame.Function;
-        State.Pc = frame.Pc;
-        State.FramePointer = frame.FramePointer;
-        State.StackPointer = frame.StackPointer + (frame.ArrayCallback ? 0 : words);
-        State.SegmentIndex = frame.Segment;
+        s.Function = frame.Function;
+        s.Pc = frame.Pc;
+        s.FramePointer = frame.FramePointer;
+        s.StackPointer = frame.StackPointer + (frame.ArrayCallback ? 0 : words);
+        s.SegmentIndex = frame.Segment;
     }
-
-    private static uint ArgumentWords(ImageFunction function) => checked((uint)function.ArgumentSpace +
-        (function.HasThis ? 2u : 0u) + (function.ReturnOnStack ? 2u : 0u));
 
     internal bool ContainsLiveAddress(nuint address, nuint bytes)
     {
-        static bool InFrame(nuint value, nuint length, uint* sp, uint* fp, ImageFunction function)
+        static bool InFrame(nuint value, nuint length, uint* sp, uint* fp, LinkedFunction function)
         {
             nuint start = (nuint)sp;
-            nuint end = (nuint)(fp + ArgumentWords(function));
+            nuint end = (nuint)(fp + function.ArgumentWords);
             return value >= start && value <= end && length <= end - value;
         }
-        if (InFrame(address, bytes, State.StackPointer, State.FramePointer, State.Function.Image)) return true;
+        if (InFrame(address, bytes, State.StackPointer, State.FramePointer, State.Function)) return true;
         foreach (var frame in frames)
-            if (InFrame(address, bytes, frame.StackPointer, frame.FramePointer, frame.Function.Image)) return true;
+            if (InFrame(address, bytes, frame.StackPointer, frame.FramePointer, frame.Function)) return true;
         foreach (var cell in ArgumentCells)
         {
             nuint start = (nuint)cell.Address, size = (nuint)cell.Size;
@@ -409,162 +410,143 @@ internal sealed unsafe partial class VmMachine : IDisposable
     }
 
     [VmOpcode("SUSPEND")]
-    private void HandleSUSPEND(VmOpcode op)
+    private void HandleSUSPEND(VmOpcode op, VmState s)
     {
-        var s = State;
                 ++s.Pc;
                 CheckRequests();
                 return;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("SetV4")]
-    private void HandleSetV4(VmOpcode op)
+    private int HandleSetV4(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Store(s.A, s.Operand); s.Pc += 2;
-                return;
+                s.Store(s.ArgA(pc), s.ArgOperand(pc)); return pc + 2;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("SetG4")]
-    private void HandleSetG4(VmOpcode op)
+    private int HandleSetG4(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                VmState.Write((void*)s.OperandPointer, s.Code[s.Pc + 3]); s.Pc += 4;
-                return;
+                VmState.Write((void*)s.ArgOperandPointer(pc), s.Code[pc + 3]); return pc + 4;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("CpyVtoR4")]
-    private void HandleCpyVtoR4(VmOpcode op)
+    private int HandleCpyVtoR4(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Low32 = s.Load<uint>(s.A); ++s.Pc;
-                return;
+                s.Low32 = s.Load<uint>(s.ArgA(pc)); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("CpyRtoV4")]
-    private void HandleCpyRtoV4(VmOpcode op)
+    private int HandleCpyRtoV4(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Store(s.A, s.Low32); ++s.Pc;
-                return;
+                s.Store(s.ArgA(pc), s.Low32); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("PshV4")]
-    private void HandlePshV4(VmOpcode op)
+    private int HandlePshV4(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Push32(s.Load<uint>(s.A)); ++s.Pc;
-                return;
+                s.Push32(s.Load<uint>(s.ArgA(pc))); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("ADDi")]
-    private void HandleADDi(VmOpcode op)
+    private int HandleADDi(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Store(s.A, unchecked(s.Load<int>(s.B) + s.Load<int>(s.C))); s.Pc += 2;
-                return;
+                s.Store(s.ArgA(pc), unchecked(s.Load<int>(s.ArgB(pc)) + s.Load<int>(s.ArgC(pc)))); return pc + 2;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("SUBIi")]
-    private void HandleSUBIi(VmOpcode op)
+    private int HandleSUBIi(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Store(s.A, unchecked(s.Load<int>(s.B) - (int)s.Code[s.Pc + 2])); s.Pc += 3;
-                return;
+                s.Store(s.ArgA(pc), unchecked(s.Load<int>(s.ArgB(pc)) - (int)s.Code[pc + 2])); return pc + 3;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("ADDIi")]
-    private void HandleADDIi(VmOpcode op)
+    private int HandleADDIi(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Store(s.A, unchecked(s.Load<int>(s.B) + (int)s.Code[s.Pc + 2])); s.Pc += 3;
-                return;
+                s.Store(s.ArgA(pc), unchecked(s.Load<int>(s.ArgB(pc)) + (int)s.Code[pc + 2])); return pc + 3;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("IncVi")]
-    private void HandleIncVi(VmOpcode op)
+    private int HandleIncVi(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Store(s.A, unchecked(s.Load<int>(s.A) + 1)); ++s.Pc;
-                return;
+                s.Store(s.ArgA(pc), unchecked(s.Load<int>(s.ArgA(pc)) + 1)); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("CMPi")]
-    private void HandleCMPi(VmOpcode op)
+    private int HandleCMPi(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Low32 = unchecked((uint)Compare(s.Load<int>(s.A), s.Load<int>(s.B))); s.Pc += 2;
-                return;
+                s.Low32 = unchecked((uint)Compare(s.Load<int>(s.ArgA(pc)), s.Load<int>(s.ArgB(pc)))); return pc + 2;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("CMPIi")]
-    private void HandleCMPIi(VmOpcode op)
+    private int HandleCMPIi(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Low32 = unchecked((uint)Compare(s.Load<int>(s.A), unchecked((int)s.Operand))); s.Pc += 2;
-                return;
+                s.Low32 = unchecked((uint)Compare(s.Load<int>(s.ArgA(pc)), unchecked((int)s.ArgOperand(pc)))); return pc + 2;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("JMP")]
-    private void HandleJMP(VmOpcode op)
+    private int HandleJMP(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Pc += 2 + unchecked((int)s.Operand);
-                return;
+                return pc + 2 + unchecked((int)s.ArgOperand(pc));
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("JZ")]
-    private void HandleJZ(VmOpcode op)
+    private int HandleJZ(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                Branch(unchecked((int)s.Low32) == 0);
-                return;
+                return Branch(s, pc, unchecked((int)s.Low32) == 0);
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("JNZ")]
-    private void HandleJNZ(VmOpcode op)
+    private int HandleJNZ(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                Branch(unchecked((int)s.Low32) != 0);
-                return;
+                return Branch(s, pc, unchecked((int)s.Low32) != 0);
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("JS")]
-    private void HandleJS(VmOpcode op)
+    private int HandleJS(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                Branch(unchecked((int)s.Low32) < 0);
-                return;
+                return Branch(s, pc, unchecked((int)s.Low32) < 0);
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("JNS")]
-    private void HandleJNS(VmOpcode op)
+    private int HandleJNS(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                Branch(unchecked((int)s.Low32) >= 0);
-                return;
+                return Branch(s, pc, unchecked((int)s.Low32) >= 0);
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("JP")]
-    private void HandleJP(VmOpcode op)
+    private int HandleJP(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                Branch(unchecked((int)s.Low32) > 0);
-                return;
+                return Branch(s, pc, unchecked((int)s.Low32) > 0);
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("JNP")]
-    private void HandleJNP(VmOpcode op)
+    private int HandleJNP(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                Branch(unchecked((int)s.Low32) <= 0);
-                return;
+                return Branch(s, pc, unchecked((int)s.Low32) <= 0);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("CALL")]
-    private void HandleCALL(VmOpcode op)
+    private void HandleCALL(VmOpcode op, VmState s)
     {
-        var s = State;
             {
                 if (CheckRequests()) return;
                 int target = checked((int)s.Operand);
@@ -575,9 +557,8 @@ internal sealed unsafe partial class VmMachine : IDisposable
     }
 
     [VmOpcode("CALLINTF")]
-    private void HandleCALLINTF(VmOpcode op)
+    private void HandleCALLINTF(VmOpcode op, VmState s)
     {
-        var s = State;
             {
                 if (CheckRequests()) return;
                 var function = s.Image.DenseFunctions[checked((int)s.Operand)] ?? throw new InvalidDataException("Invalid virtual call target.");
@@ -592,9 +573,8 @@ internal sealed unsafe partial class VmMachine : IDisposable
 
     [VmOpcode("CALLSYS")]
     [VmOpcode("Thiscall1")]
-    private void HandleCALLSYS(VmOpcode op)
+    private void HandleCALLSYS(VmOpcode op, VmState s)
     {
-        var s = State;
             {
                 var function = s.Image.DenseFunctions[checked((int)s.Operand)] ?? throw new InvalidDataException("Invalid host call target.");
                 if (NeedsAutomaticSweepForHost(function) && DeferForAutomaticSweep(2)) return;
@@ -606,9 +586,8 @@ internal sealed unsafe partial class VmMachine : IDisposable
     }
 
     [VmOpcode("CALLBND")]
-    private void HandleCALLBND(VmOpcode op)
+    private void HandleCALLBND(VmOpcode op, VmState s)
     {
-        var s = State;
             {
                 if (CheckRequests()) return;
                 int target = checked((int)s.Operand);
@@ -632,9 +611,8 @@ internal sealed unsafe partial class VmMachine : IDisposable
     }
 
     [VmOpcode("CallPtr")]
-    private void HandleCallPtr(VmOpcode op)
+    private void HandleCallPtr(VmOpcode op, VmState s)
     {
-        var s = State;
             {
                 if (CheckRequests()) return;
                 nint cell = s.Load<nint>(s.A);
@@ -679,21 +657,24 @@ internal sealed unsafe partial class VmMachine : IDisposable
             }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("RET")]
-    private void HandleRET(VmOpcode op)
+    private void HandleRET(VmOpcode op, VmState s)
     {
-        var s = State;
                 Return(s.U0);
                 return;
     }
 
     [VmOpcode("STR")]
-    private void HandleSTR(VmOpcode op) => throw new InvalidDataException("Obsolete STR opcode cannot execute.");
+    private void HandleSTR(VmOpcode op, VmState s) => throw new InvalidDataException("Obsolete STR opcode cannot execute.");
 
 
     private LinkedFunction? ResolveVirtual(LinkedFunction function, nint receiver)
     {
         var type = State.Image.DenseTypes[State.Image.Heap.ScriptType(receiver)] ?? throw new InvalidDataException("Invalid receiver type.");
+        // Call sites are overwhelmingly monomorphic; the last resolution is
+        // reused while the receiver type matches.
+        if (function.VirtualCache is { } cached && ReferenceEquals(cached.ReceiverType, type)) return cached.Target;
         int slot = function.Image.VirtualSlot;
         if (function.Image.Kind == 2)
         {
@@ -704,22 +685,18 @@ internal sealed unsafe partial class VmMachine : IDisposable
         }
         if ((uint)slot >= (uint)type.VirtualFunctions.Length)
             throw new InvalidDataException("Invalid virtual function slot.");
-        return State.Image.DenseFunctions[type.VirtualFunctions[slot]] ?? throw new InvalidDataException("Invalid virtual function.");
+        var target = State.Image.DenseFunctions[type.VirtualFunctions[slot]] ?? throw new InvalidDataException("Invalid virtual function.");
+        function.VirtualCache = new VirtualTarget(type, target);
+        return target;
     }
 
     private void InvokeHost(LinkedFunction function)
     {
         var s = State;
-        var system = function.Image.System ?? throw new InvalidDataException($"No managed system binding for {function.Image.Declaration}.");
-        if (system.Kind != 3 && system.Kind != 2 && (system.Kind != 1 ||
-            (function.HostBinding == null && (uint)function.SystemTarget >= (uint)hostBindings.Length)))
+        var route = function.HostRoute ?? CreateHostRoute(function);
+        if (route.Kind == 1 && function.HostBinding == null && (uint)function.SystemTarget >= (uint)hostBindings.Length)
             throw new InvalidDataException($"No managed system binding for {function.Image.Declaration}.");
-        if (system.Kind == 3 && VmArrayOperations.IsCompilerOnly(system.Id))
-            throw new InvalidDataException($"Compiler-only array template callback cannot be executed: {function.Image.Declaration}.");
-        // Template factory system functions retain an objectType in metadata,
-        // but are global calls; their first stack argument is the hidden type.
-        bool hasThis = function.Image.HasThis && !(system.Kind == 3 && VmArrayOperations.IsFactory(system.Id));
-        if (hasThis && VmState.Read<nuint>(s.StackPointer) == 0)
+        if (route.HasThis && VmState.Read<nuint>(s.StackPointer) == 0)
         {
             pendingCleanup = function;
             s.Fail("Null pointer access");
@@ -728,85 +705,15 @@ internal sealed unsafe partial class VmMachine : IDisposable
         bool deferredArrayFactory = false;
         try
         {
-            if (system.Kind == 3 && arrays != null) arrays.CheckReentrantAccess(system.Id, s.StackPointer);
-            if (system.Kind == 2)
-                InvokeIntrinsic(function, system.Id);
-            else if (system.Kind == 3 && VmArrayOperations.IsComparatorSort(system.Id))
-                BeginArraySort(function);
-            else if (system.Kind == 3 && VmArrayOperations.TryGetDefaultSort(system.Id, out bool ascending, out bool range) &&
-                arrays != null && arrays.RequiresScriptComparison(VmState.Read<nint>(s.StackPointer)))
-                BeginArrayObjectSort(ascending, range);
-            else if (system.Kind == 3 && VmArrayOperations.TryGetFind(system.Id, out bool from) &&
-                arrays != null && arrays.RequiresScriptComparison(VmState.Read<nint>(s.StackPointer)))
-                BeginArrayObjectFind(from);
-            else if (system.Kind == 3 && VmArrayOperations.TryGetOperation(system.Id, out var arrayOperation) &&
-                arrayOperation == VmArrayOperations.Operation.Equals && arrays != null &&
-                arrays.RequiresScriptComparison(VmState.Read<nint>(s.StackPointer)))
-                BeginArrayObjectEquals();
-            else if (system.Kind == 3 && VmArrayOperations.TryGetOperation(system.Id, out var releaseOperation) &&
-                releaseOperation == VmArrayOperations.Operation.Release)
-                BeginArrayRelease(VmState.Read<nint>(s.StackPointer));
-            else if (system.Kind == 3 && TryBeginArrayRemoval(function)) { }
-            else if (system.Kind == 3 && TryBeginArrayValues(function)) { }
-            else if (system.Kind == 3 && VmArrayOperations.Supports(system.Id))
-            {
-                var arrayHeap = arrays ?? throw new InvalidOperationException("Standard array storage is not registered.");
-                bool factory = VmArrayOperations.IsFactory(system.Id);
-                nint initialValue = VmArrayOperations.TryGetOperation(system.Id, out var factoryOperation) &&
-                    factoryOperation == VmArrayOperations.Operation.FactoryValue ? VmState.Read<nint>(s.StackPointer + 3) : 0;
-                VmArrayOperations.Invoke(s, function, arrayHeap, strings, deferFactoryCollector: factory);
-                if (factory)
-                {
-                    try
-                    {
-                        if (arrayHeap.NeedsCollectorRegistration(s.ObjectRegister) && DeferForAutomaticSweep(5))
-                        {
-                            automaticArrayRegistration = s.ObjectRegister;
-                            automaticArrayInitialValue = initialValue;
-                            deferredArrayFactory = true;
-                        }
-                        else
-                        {
-                            arrayHeap.CompleteVmConstruction(s.ObjectRegister);
-                            arrayHeap.InitializeFactoryValue(s.ObjectRegister, initialValue);
-                        }
-                    }
-                    catch
-                    {
-                        arrayHeap.Release(s.ObjectRegister);
-                        s.ObjectRegister = 0;
-                        throw;
-                    }
-                }
-            }
-            else if (system.Kind == 3)
-                VmStringOperations.Invoke(s, function, strings ?? throw new InvalidOperationException("Standard string storage is not registered."));
-            else
-            {
-                var binding = function.HostBinding ?? hostBindings[function.SystemTarget];
-                if (binding.Invoke == null) throw new InvalidDataException($"The host binding for {function.Image.Declaration} has no thunk.");
-                var call = new VmHostCall(this, s, function, binding);
-                binding.Invoke(ref call);
-            }
+            if (route.Kind == 1) InvokeBinding(function);
+            else if (route.Kind == 2) InvokeIntrinsic(function, function.Image.System!.Id);
+            else if (route.ArrayOperation is { } operation) deferredArrayFactory = InvokeArrayOperation(function, operation);
+            else VmStringOperations.Invoke(s, function, strings ?? throw new InvalidOperationException("Standard string storage is not registered."), route.ReceiverSize);
         }
         catch (Exception exception) { s.HostException = exception; s.Fail(exception.Message); }
-        uint* args = s.StackPointer + (hasThis ? 2 : 0) + (function.Image.ReturnOnStack ? 2 : 0);
-        foreach (var cleanup in system.Cleanup)
-        {
-            nint value = VmState.Read<nint>(args + cleanup.Offset);
-            int dense = VmState.Read<int>((void*)s.Image.GetTypeCell(cleanup.TypeId));
-            var type = s.Image.DenseTypes[dense] ?? throw new InvalidDataException("Invalid system cleanup type.");
-            if (type.Image.Name == "string" && type.Image.Namespace.Length == 0 && cleanup.Operation is 1 or 2)
-            {
-                if (value != 0) (strings ?? throw new InvalidOperationException("Standard string storage is not registered.")).Destroy((void*)value);
-            }
-            else if (cleanup.Operation != 1)
-                throw new InvalidDataException($"Object argument cleanup is not available for {function.Image.Declaration}.");
-            s.Image.Heap.FreePod(value);
-        }
-        uint words = checked((uint)function.Image.ArgumentSpace + (hasThis ? 2u : 0u) +
-            (function.Image.ReturnOnStack ? 2u : 0u));
-        if (system.Kind == 3 && VmStringVariadic.Supports(system.Id))
+        if (route.Cleanup.Length != 0) CleanupHostArguments(function, route);
+        uint words = route.Words;
+        if (route.Variadic)
         {
             uint returnWords = function.Image.ReturnOnStack ? 2u : 0u;
             uint count = s.StackPointer[returnWords];
@@ -814,6 +721,127 @@ internal sealed unsafe partial class VmMachine : IDisposable
         }
         if (deferredArrayFactory) automaticArrayStackWords = words;
         else s.StackPointer += words;
+    }
+
+    // Everything about a system call that depends only on its declaration is
+    // resolved once; the per-call path then avoids repeated identity lookups.
+    private VmHostRoute CreateHostRoute(LinkedFunction function)
+    {
+        var system = function.Image.System ?? throw new InvalidDataException($"No managed system binding for {function.Image.Declaration}.");
+        if (system.Kind is not (1 or 2 or 3))
+            throw new InvalidDataException($"No managed system binding for {function.Image.Declaration}.");
+        VmArrayOperations.Operation? arrayOperation = null;
+        if (system.Kind == 3 && VmArrayOperations.TryGetOperation(system.Id, out var operation))
+        {
+            if (operation == VmArrayOperations.Operation.TemplateCallback)
+                throw new InvalidDataException($"Compiler-only array template callback cannot be executed: {function.Image.Declaration}.");
+            arrayOperation = operation;
+        }
+        // Template factory system functions retain an objectType in metadata,
+        // but are global calls; their first stack argument is the hidden type.
+        bool hasThis = function.Image.HasThis && !(arrayOperation is { } factory && VmArrayOperations.IsFactory(factory));
+        var cleanup = new VmHostCleanup[system.Cleanup.Length];
+        for (int i = 0; i < cleanup.Length; ++i)
+        {
+            var entry = system.Cleanup[i];
+            int dense = VmState.Read<int>((void*)State.Image.GetTypeCell(entry.TypeId));
+            var type = State.Image.DenseTypes[dense] ?? throw new InvalidDataException("Invalid system cleanup type.");
+            bool isString = type.Image.Name == "string" && type.Image.Namespace.Length == 0 && entry.Operation is 1 or 2;
+            cleanup[i] = new VmHostCleanup(entry.Offset, isString ? VmHostCleanupAction.DestroyString :
+                entry.Operation == 1 ? VmHostCleanupAction.Free : VmHostCleanupAction.Unsupported);
+        }
+        uint words = checked((uint)function.Image.ArgumentSpace + (hasThis ? 2u : 0u) + (function.Image.ReturnOnStack ? 2u : 0u));
+        int receiverSize = 0;
+        if (function.Image.HasThis)
+            foreach (var type in State.Image.Image.Types)
+                if (type.Id == function.Image.ObjectType) { receiverSize = type.Size; break; }
+        var route = new VmHostRoute(system.Kind, arrayOperation, hasThis, words, receiverSize,
+            system.Kind == 3 && VmStringVariadic.Supports(system.Id), cleanup);
+        function.HostRoute = route;
+        return route;
+    }
+
+    private void CleanupHostArguments(LinkedFunction function, VmHostRoute route)
+    {
+        var s = State;
+        uint* args = s.StackPointer + (route.HasThis ? 2 : 0) + (function.Image.ReturnOnStack ? 2 : 0);
+        foreach (var cleanup in route.Cleanup)
+        {
+            nint value = VmState.Read<nint>(args + cleanup.Offset);
+            if (cleanup.Action == VmHostCleanupAction.DestroyString)
+            {
+                if (value != 0) (strings ?? throw new InvalidOperationException("Standard string storage is not registered.")).Destroy((void*)value);
+            }
+            else if (cleanup.Action == VmHostCleanupAction.Unsupported)
+                throw new InvalidDataException($"Object argument cleanup is not available for {function.Image.Declaration}.");
+            s.Image.Heap.FreePod(value);
+        }
+    }
+
+    // Kept separate so the binding's by-value call record does not enlarge the
+    // frame of every standard-library call.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void InvokeBinding(LinkedFunction function)
+    {
+        var binding = function.HostBinding ?? hostBindings[function.SystemTarget];
+        if (binding.Invoke == null) throw new InvalidDataException($"The host binding for {function.Image.Declaration} has no thunk.");
+        var call = new VmHostCall(this, State, function, binding);
+        binding.Invoke(ref call);
+    }
+
+    // Returns true when a factory's collector registration was deferred to an
+    // automatic sweep; the caller then leaves the arguments for the resumption.
+    private bool InvokeArrayOperation(LinkedFunction function, VmArrayOperations.Operation operation)
+    {
+        var s = State;
+        arrays?.CheckReentrantAccess(operation, s.StackPointer);
+        switch (operation)
+        {
+            case VmArrayOperations.Operation.SortCallback:
+                BeginArraySort(function);
+                return false;
+            case VmArrayOperations.Operation.SortAsc or VmArrayOperations.Operation.SortAscRange or
+                VmArrayOperations.Operation.SortDesc or VmArrayOperations.Operation.SortDescRange
+                when arrays != null && arrays.RequiresScriptComparison(VmState.Read<nint>(s.StackPointer)):
+                BeginArrayObjectSort(operation is VmArrayOperations.Operation.SortAsc or VmArrayOperations.Operation.SortAscRange,
+                    operation is VmArrayOperations.Operation.SortAscRange or VmArrayOperations.Operation.SortDescRange);
+                return false;
+            case VmArrayOperations.Operation.Find or VmArrayOperations.Operation.FindFrom
+                when arrays != null && arrays.RequiresScriptComparison(VmState.Read<nint>(s.StackPointer)):
+                BeginArrayObjectFind(operation == VmArrayOperations.Operation.FindFrom);
+                return false;
+            case VmArrayOperations.Operation.Equals
+                when arrays != null && arrays.RequiresScriptComparison(VmState.Read<nint>(s.StackPointer)):
+                BeginArrayObjectEquals();
+                return false;
+            case VmArrayOperations.Operation.Release:
+                BeginArrayRelease(VmState.Read<nint>(s.StackPointer));
+                return false;
+        }
+        if (TryBeginArrayRemoval(operation) || TryBeginArrayValues(operation)) return false;
+        var arrayHeap = arrays ?? throw new InvalidOperationException("Standard array storage is not registered.");
+        bool factory = VmArrayOperations.IsFactory(operation);
+        nint initialValue = operation == VmArrayOperations.Operation.FactoryValue ? VmState.Read<nint>(s.StackPointer + 3) : 0;
+        VmArrayOperations.Invoke(s, function, operation, arrayHeap, strings, deferFactoryCollector: factory);
+        if (!factory) return false;
+        try
+        {
+            if (arrayHeap.NeedsCollectorRegistration(s.ObjectRegister) && DeferForAutomaticSweep(5))
+            {
+                automaticArrayRegistration = s.ObjectRegister;
+                automaticArrayInitialValue = initialValue;
+                return true;
+            }
+            arrayHeap.CompleteVmConstruction(s.ObjectRegister);
+            arrayHeap.InitializeFactoryValue(s.ObjectRegister, initialValue);
+            return false;
+        }
+        catch
+        {
+            arrayHeap.Release(s.ObjectRegister);
+            s.ObjectRegister = 0;
+            throw;
+        }
     }
 
     private void InvokeIntrinsic(LinkedFunction function, ulong id)
@@ -868,7 +896,7 @@ internal sealed unsafe partial class VmMachine : IDisposable
         }
         if (isDelegate && callback.Image.Kind is 2 or 3)
             callback = receiver != 0 ? ResolveVirtual(callback, receiver) ?? throw new InvalidOperationException("Null pointer access") : throw new InvalidOperationException("Null pointer access");
-        if ((callback.Image.Code is null && callback.Image.Kind != 0) || callback.Image.HasThis != isDelegate || callback.Image.ReturnOnStack || ArgumentWords(callback.Image) != (isDelegate ? 6u : 4u))
+        if ((callback.Image.Code is null && callback.Image.Kind != 0) || callback.Image.HasThis != isDelegate || callback.Image.ReturnOnStack || callback.ArgumentWords != (isDelegate ? 6u : 4u))
             throw new NotSupportedException($"Array comparator {callback.Image.Declaration} has an unsupported call layout.");
         heap.AddRef(handle);
         AddFunctionReference(cell);
@@ -924,7 +952,7 @@ internal sealed unsafe partial class VmMachine : IDisposable
             string names = find ? "opEquals or opCmp" : "opCmp";
             throw new InvalidOperationException($"Type '{subtype.Image.Name}' {(ambiguous ? "has multiple matching" : "does not have a matching")} {names} method{(find ? "s" : "")}");
         }
-        if (!callback.Image.HasThis || callback.Image.ReturnOnStack || ArgumentWords(callback.Image) != 4)
+        if (!callback.Image.HasThis || callback.Image.ReturnOnStack || callback.ArgumentWords != 4)
             throw new InvalidDataException($"Invalid array comparator layout: {callback.Image.Declaration}.");
         return callback;
     }
@@ -1112,7 +1140,9 @@ internal sealed unsafe partial class VmMachine : IDisposable
         }
     }
 
-    private void Branch(bool condition) => State.Pc += condition ? 2 + unchecked((int)State.Operand) : 2;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Branch(VmState s, int pc, bool condition) => condition ? pc + 2 + unchecked((int)s.Code[pc + 1]) : pc + 2;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int Compare(int left, int right) => left == right ? 0 : left < right ? -1 : 1;
 
     // Release live state without discarding stack segments or frame capacity.

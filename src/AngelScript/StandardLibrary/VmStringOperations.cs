@@ -51,7 +51,9 @@ internal static unsafe class VmStringOperations
 
     internal static bool Supports(ulong id) => operations.ContainsKey(id) || VmStringNumericOperations.Supports(id) || VmStringUtilityDispatch.Supports(id) || VmStringVariadic.Supports(id);
 
-    internal static void Invoke(VmState state, LinkedFunction function, Utf8StringStorage strings)
+    // receiverSize is the declared size of the string slot, resolved once per
+    // function by the caller; scanning the image's type table per call is linear.
+    internal static void Invoke(VmState state, LinkedFunction function, Utf8StringStorage strings, int receiverSize)
     {
         if (function.Image.System is not { Kind: 3 } system)
             throw new InvalidOperationException($"Invalid standard library operation: {function.Image.Declaration}.");
@@ -67,15 +69,13 @@ internal static unsafe class VmStringOperations
         }
         if (!operations.TryGetValue(system.Id, out var operation))
         {
-            VmStringNumericOperations.Invoke(state, function, strings);
+            VmStringNumericOperations.Invoke(state, function, strings, receiverSize);
             return;
         }
         uint* args = state.StackPointer;
         void* receiver = (void*)VmState.Read<nuint>(args);
         if (receiver == null) throw new InvalidOperationException("Null pointer access");
-        int slotSize = 0;
-        foreach (var type in state.Image.Image.Types)
-            if (type.Id == function.Image.ObjectType) { slotSize = type.Size; break; }
+        int slotSize = receiverSize;
         if (slotSize < sizeof(nint)) throw new InvalidOperationException("Invalid string slot size.");
         uint* parameters = args + 2 + (function.Image.ReturnOnStack ? 2 : 0);
         void* other = null;

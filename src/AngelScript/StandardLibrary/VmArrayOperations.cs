@@ -83,7 +83,7 @@ internal sealed unsafe class VmArrayOperations : IDisposable
     internal static bool Supports(ulong id) => operations.ContainsKey(id);
     internal static bool TryGetOperation(ulong id, out Operation operation) => operations.TryGetValue(id, out operation);
 
-    internal static bool IsFactory(ulong id) => operations.TryGetValue(id, out var operation) &&
+    internal static bool IsFactory(Operation operation) =>
         operation is Operation.Factory or Operation.FactoryLength or Operation.FactoryValue or Operation.ListFactory;
 
     // Image linking must recognize compiler metadata, even though the native
@@ -91,29 +91,6 @@ internal sealed unsafe class VmArrayOperations : IDisposable
     internal static bool IsCompilerOnly(ulong id) => operations.TryGetValue(id, out Operation op) && op == Operation.TemplateCallback;
 
     internal static bool IsComparatorSort(ulong id) => operations.TryGetValue(id, out Operation op) && op == Operation.SortCallback;
-
-    internal static bool TryGetDefaultSort(ulong id, out bool ascending, out bool range)
-    {
-        if (operations.TryGetValue(id, out var operation))
-        {
-            ascending = operation is Operation.SortAsc or Operation.SortAscRange;
-            range = operation is Operation.SortAscRange or Operation.SortDescRange;
-            return operation is Operation.SortAsc or Operation.SortAscRange or Operation.SortDesc or Operation.SortDescRange;
-        }
-        ascending = range = false;
-        return false;
-    }
-
-    internal static bool TryGetFind(ulong id, out bool from)
-    {
-        if (operations.TryGetValue(id, out var operation))
-        {
-            from = operation == Operation.FindFrom;
-            return operation is Operation.Find or Operation.FindFrom;
-        }
-        from = false;
-        return false;
-    }
 
     internal bool RequiresScriptComparison(nint handle)
     {
@@ -123,13 +100,22 @@ internal sealed unsafe class VmArrayOperations : IDisposable
 
     internal VmArrayStorage GetSortStorage(nint handle) => Get(handle).Storage;
 
+    // Element descriptors are immutable per array type and shared by every
+    // instance, so they are built once. The linked type reference validates a
+    // cached entry against dense ids reused after a module is discarded.
+    private readonly Dictionary<int, (LinkedType Type, Utf8StringStorage? Strings, VmArrayElementType Element)> elementTypes = [];
+
     internal static VmArrayElementType ElementType(VmState state, nint typeCell, VmArrayOperations arrays, Utf8StringStorage? strings)
     {
         if (typeCell == 0) throw new InvalidDataException("Missing array type.");
         int dense = VmState.Read<int>((void*)typeCell);
-        var type = state.Image.DenseTypes[dense]?.Image ?? throw new InvalidDataException("Invalid array type.");
+        var linked = state.Image.DenseTypes[dense] ?? throw new InvalidDataException("Invalid array type.");
+        if (arrays.elementTypes.TryGetValue(dense, out var cached) && ReferenceEquals(cached.Type, linked) && ReferenceEquals(cached.Strings, strings))
+            return cached.Element;
         var element = ElementTypeCore(state, typeCell, arrays, strings);
-        return (type.Flags & 4u) != 0 ? element with { CollectorHeap = state.Image.Heap } : element;
+        if ((linked.Image.Flags & 4u) != 0) element = element with { CollectorHeap = state.Image.Heap };
+        arrays.elementTypes[dense] = (linked, strings, element);
+        return element;
     }
 
     private static VmArrayElementType ElementTypeCore(VmState state, nint typeCell, VmArrayOperations arrays, Utf8StringStorage? strings)
@@ -204,11 +190,9 @@ internal sealed unsafe class VmArrayOperations : IDisposable
         throw new NotSupportedException($"Array subtype {subtype.Image.Name} requires VM constructor and destructor continuations.");
     }
 
-    internal static void Invoke(VmState state, LinkedFunction function, VmArrayOperations arrays, Utf8StringStorage? strings,
+    internal static void Invoke(VmState state, LinkedFunction function, Operation op, VmArrayOperations arrays, Utf8StringStorage? strings,
         bool deferFactoryCollector = false)
     {
-        if (function.Image.System is not { Kind: 3 } system || !operations.TryGetValue(system.Id, out Operation op))
-            throw new InvalidOperationException($"Invalid array operation: {function.Image.Declaration}.");
         if (op == Operation.TemplateCallback)
             throw new InvalidDataException($"Compiler-only array template callback cannot be executed: {function.Image.Declaration}.");
         uint* p = state.StackPointer;
@@ -475,9 +459,9 @@ internal sealed unsafe class VmArrayOperations : IDisposable
         storage.Dispose();
     }
 
-    internal void CheckReentrantAccess(ulong id, uint* args)
+    internal void CheckReentrantAccess(Operation op, uint* args)
     {
-        if (!operations.TryGetValue(id, out var op) || op is not (
+        if (op is not (
             Operation.Assign or Operation.Insert or Operation.InsertArray or Operation.InsertLast or
             Operation.RemoveAt or Operation.RemoveLast or Operation.RemoveRange or Operation.Reserve or
             Operation.Resize or Operation.SortAsc or Operation.SortAscRange or Operation.SortDesc or

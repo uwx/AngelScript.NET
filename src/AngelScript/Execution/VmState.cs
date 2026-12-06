@@ -43,38 +43,64 @@ internal sealed unsafe class VmState
         SegmentIndex = -1;
         Status = VmRunStatus.Prepared;
     }
-    internal uint Instruction => Code[Pc];
-    internal short A => unchecked((short)(Instruction >> 16));
-    internal short B => unchecked((short)Code[Pc + 1]);
-    internal short C => unchecked((short)(Code[Pc + 1] >> 16));
-    internal ushort U0 => unchecked((ushort)(Instruction >> 16));
-    internal ushort U1 => unchecked((ushort)Code[Pc + 1]);
-    internal uint Operand => Code[Pc + 1];
-    internal ulong Operand64 => Read<ulong>(Code + Pc + 1);
-    internal nint OperandPointer => Read<nint>(Code + Pc + 1);
+    // The dispatcher inlines handlers into one very large method. Profile-guided
+    // inlining there rejects callees on blocks the warm-up script never reached,
+    // so the operand and frame primitives are forced inline to keep handler code
+    // independent of which script ran first. They avoid calling each other: every
+    // nested inlinee spends the dispatcher's inlining budget.
+    internal uint Instruction { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => Code[Pc]; }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] internal byte OpcodeAt(int pc) => (byte)Code[pc];
+    internal short A { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => unchecked((short)(Code[Pc] >> 16)); }
+    internal short B { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => unchecked((short)Code[Pc + 1]); }
+    internal short C { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => unchecked((short)(Code[Pc + 1] >> 16)); }
+    internal ushort U0 { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => unchecked((ushort)(Code[Pc] >> 16)); }
+    internal ushort U1 { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => unchecked((ushort)Code[Pc + 1]); }
+    internal uint Operand { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => Code[Pc + 1]; }
+    internal ulong Operand64 { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => Unsafe.ReadUnaligned<ulong>(Code + Pc + 1); }
+    internal nint OperandPointer { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => Unsafe.ReadUnaligned<nint>(Code + Pc + 1); }
+
+    // The same operands, decoded at an instruction pointer the dispatcher holds
+    // in a register instead of VmState.Pc. Flat, like the properties above, so
+    // each costs one inlinee.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] internal short ArgA(int pc) => unchecked((short)(Code[pc] >> 16));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] internal short ArgB(int pc) => unchecked((short)Code[pc + 1]);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] internal short ArgC(int pc) => unchecked((short)(Code[pc + 1] >> 16));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] internal ushort ArgU0(int pc) => unchecked((ushort)(Code[pc] >> 16));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] internal uint ArgOperand(int pc) => Code[pc + 1];
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] internal ulong ArgOperand64(int pc) => Unsafe.ReadUnaligned<ulong>(Code + pc + 1);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] internal nint ArgOperandPointer(int pc) => Unsafe.ReadUnaligned<nint>(Code + pc + 1);
 
     // A 32-bit or 8-bit write must preserve the upper half of ValueRegister to
     // match the native register semantics. Writing through a typed reference
     // lets the JIT emit a single store instead of load-mask-or-store.
     internal uint Low32
     {
-        get => unchecked((uint)ValueRegister);
-        set => Unsafe.As<ulong, uint>(ref ValueRegister) = value;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)] get => unchecked((uint)ValueRegister);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)] set => Unsafe.As<ulong, uint>(ref ValueRegister) = value;
     }
     internal byte Low8
     {
-        get => unchecked((byte)ValueRegister);
-        set => Unsafe.As<ulong, byte>(ref ValueRegister) = value;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)] get => unchecked((byte)ValueRegister);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)] set => Unsafe.As<ulong, byte>(ref ValueRegister) = value;
     }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal uint* Local(short offset) => FramePointer - offset;
-    internal T Load<T>(short offset) where T : unmanaged => Read<T>(Local(offset));
-    internal void Store<T>(short offset, T value) where T : unmanaged => Write(Local(offset), value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal T Load<T>(short offset) where T : unmanaged => Unsafe.ReadUnaligned<T>(FramePointer - offset);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void Store<T>(short offset, T value) where T : unmanaged => Unsafe.WriteUnaligned(FramePointer - offset, value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static T Read<T>(void* address) where T : unmanaged => Unsafe.ReadUnaligned<T>(address);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void Write<T>(void* address, T value) where T : unmanaged => Unsafe.WriteUnaligned(address, value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void Push32(uint value) { --StackPointer; *StackPointer = value; }
-    internal void Push64(ulong value) { StackPointer -= 2; Write(StackPointer, value); }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void Push64(ulong value) { StackPointer -= 2; Unsafe.WriteUnaligned(StackPointer, value); }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal uint Pop32() { uint value = *StackPointer; ++StackPointer; return value; }
-    internal ulong Pop64() { ulong value = Read<ulong>(StackPointer); StackPointer += 2; return value; }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ulong Pop64() { ulong value = Unsafe.ReadUnaligned<ulong>(StackPointer); StackPointer += 2; return value; }
     internal void Fail(string description) { ExceptionDescription = description; Status = VmRunStatus.Exception; }
 }

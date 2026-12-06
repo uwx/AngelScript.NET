@@ -75,7 +75,9 @@ internal readonly unsafe struct VmHostBinding(
     internal readonly Utf8StringStorage? Strings = strings;
 }
 
-internal unsafe ref struct VmHostCall
+// A plain struct (not ref struct) so the public HostCall view can hold a ref
+// to it; it still only ever lives on the dispatching frame.
+internal unsafe struct VmHostCall
 {
     private readonly VmState state;
     private readonly VmMachine owner;

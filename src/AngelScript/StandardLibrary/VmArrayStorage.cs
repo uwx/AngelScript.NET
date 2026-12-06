@@ -35,7 +35,9 @@ internal sealed unsafe class VmArrayStorage : IDisposable
     private Header* header;
     private readonly VmArrayElementType type;
     private readonly NativeAllocationTracker? allocations;
-    private int Size => type.SlotSize;
+    // Slot size is fixed by the element type; computed once, not per access.
+    private readonly int size;
+    private int Size => size;
     internal nint Address => (nint)CheckedHeader();
     internal uint Length => CheckedHeader()->Length;
     internal VmArrayElementType ElementType => type;
@@ -69,6 +71,7 @@ internal sealed unsafe class VmArrayStorage : IDisposable
             type.Kind == VmArrayElementKind.Handle && (type.AddRef is null || type.Release is null))
             throw new ArgumentException("Object array subtype requires ownership callbacks", nameof(type));
         this.type = type;
+        size = type.SlotSize;
         this.allocations = allocations;
         header = (Header*)NativeMemory.AllocZeroed((nuint)sizeof(Header));
         if (header == null) throw new OutOfMemoryException("Out of memory");
@@ -204,6 +207,13 @@ internal sealed unsafe class VmArrayStorage : IDisposable
         CheckSize(length);
         if (length < h->Length) { RemoveRange(length, h->Length - length); return; }
         Reserve(length);
+        if (type.Kind != VmArrayElementKind.Object)
+        {
+            // Primitive and handle slots are constructed by zeroing alone.
+            if (length > h->Length) NativeMemory.Clear(Slot(h->Length), (nuint)(length - h->Length) * (uint)Size);
+            h->Length = length;
+            return;
+        }
         while (h->Length < length)
         {
             Construct(Slot(h->Length));
@@ -372,7 +382,8 @@ internal sealed unsafe class VmArrayStorage : IDisposable
     {
         Header* h = header;
         if (h == null) return;
-        for (uint i = 0; i < h->Length; i++) Destroy(Slot(i));
+        if (type.Kind is VmArrayElementKind.Object or VmArrayElementKind.Handle)
+            for (uint i = 0; i < h->Length; i++) Destroy(Slot(i));
         if (h->Data != null) allocations?.Freed((nuint)h->Capacity * (uint)Size);
         allocations?.Freed((nuint)sizeof(Header));
         NativeMemory.Free(h->Data);

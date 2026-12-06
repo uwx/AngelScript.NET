@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AngelScript.Compilation;
 
@@ -14,9 +15,8 @@ internal sealed unsafe partial class VmMachine
     }
 
     [VmOpcode("ALLOC")]
-    private void HandleALLOC(VmOpcode op)
+    private void HandleALLOC(VmOpcode op, VmState s)
     {
-        var s = State;
             {
                 int typeId = VmState.Read<int>((void*)s.OperandPointer);
                 var type = s.Image.DenseTypes[typeId] ?? throw new InvalidDataException("Invalid allocated type.");
@@ -55,9 +55,8 @@ internal sealed unsafe partial class VmMachine
     }
 
     [VmOpcode("FREE")]
-    private void HandleFREE(VmOpcode op)
+    private void HandleFREE(VmOpcode op, VmState s)
     {
-        var s = State;
             {
                 nint value = s.Load<nint>(s.A);
                 if (value != 0)
@@ -101,9 +100,8 @@ internal sealed unsafe partial class VmMachine
     }
 
     [VmOpcode("REFCPY")]
-    private void HandleREFCPY(VmOpcode op)
+    private void HandleREFCPY(VmOpcode op, VmState s)
     {
-        var s = State;
             {
                 void* destination = (void*)(nuint)s.Pop64();
                 nint source = VmState.Read<nint>(s.StackPointer);
@@ -113,17 +111,15 @@ internal sealed unsafe partial class VmMachine
     }
 
     [VmOpcode("RefCpyV")]
-    private void HandleRefCpyV(VmOpcode op)
+    private void HandleRefCpyV(VmOpcode op, VmState s)
     {
-        var s = State;
                 AssignObjectReference(s.Local(s.A), VmState.Read<nint>(s.StackPointer), s.OperandPointer);
                 s.Pc += 3; return;
     }
 
     [VmOpcode("Cast")]
-    private void HandleCast(VmOpcode op)
+    private void HandleCast(VmOpcode op, VmState s)
     {
-        var s = State;
             {
                 nint address = unchecked((nint)s.Pop64());
                 nint value = address == 0 ? 0 : VmState.Read<nint>((void*)address);
@@ -138,408 +134,406 @@ internal sealed unsafe partial class VmMachine
     }
 
     [VmOpcode("LOADOBJ")]
-    private void HandleLOADOBJ(VmOpcode op)
+    private void HandleLOADOBJ(VmOpcode op, VmState s)
     {
-        var s = State;
                 s.ObjectRegister = s.Load<nint>(s.A);
                 s.ObjectTypeId = s.ObjectRegister != 0 && s.Image.Heap.TryGetDelegate(s.ObjectRegister, out _, out _) ? -2 : 0;
                 s.Store(s.A, (nint)0);
                 ++s.Pc; return;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("STOREOBJ")]
-    private void HandleSTOREOBJ(VmOpcode op)
+    private int HandleSTOREOBJ(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Store(s.A, s.ObjectRegister);
+                s.Store(s.ArgA(pc), s.ObjectRegister);
                 s.ObjectRegister = 0;
                 s.ObjectTypeId = 0;
-                ++s.Pc; return;
+                return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("TYPEID")]
-    private void HandleTYPEID(VmOpcode op)
+    private int HandleTYPEID(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Push32(s.Operand); s.Pc += 2; return;
+ s.Push32(s.ArgOperand(pc)); return pc + 2;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("OBJTYPE")]
-    private void HandleOBJTYPE(VmOpcode op)
+    private int HandleOBJTYPE(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Push64(unchecked((ulong)(nuint)s.OperandPointer)); s.Pc += 3; return;
+ s.Push64(unchecked((ulong)(nuint)s.ArgOperandPointer(pc))); return pc + 3;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("FuncPtr")]
-    private void HandleFuncPtr(VmOpcode op)
+    private int HandleFuncPtr(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Push64(unchecked((ulong)(nuint)s.OperandPointer)); s.Pc += 3; return;
+                s.Push64(unchecked((ulong)(nuint)s.ArgOperandPointer(pc))); return pc + 3;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("PopPtr")]
-    private void HandlePopPtr(VmOpcode op)
+    private int HandlePopPtr(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.StackPointer += 2; ++s.Pc; return;
+ s.StackPointer += 2; return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("PshC4")]
-    private void HandlePshC4(VmOpcode op)
+    private int HandlePshC4(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Push32(s.Operand); s.Pc += 2; return;
+ s.Push32(s.ArgOperand(pc)); return pc + 2;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("ClrVPtr")]
-    private void HandleClrVPtr(VmOpcode op)
+    private int HandleClrVPtr(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Store(s.A, 0UL); ++s.Pc; return;
+ s.Store(s.ArgA(pc), 0UL); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("PSF")]
-    private void HandlePSF(VmOpcode op)
+    private int HandlePSF(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Push64((ulong)(nuint)s.Local(s.A)); ++s.Pc; return;
+ s.Push64((ulong)(nuint)s.Local(s.ArgA(pc))); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("PshVPtr")]
-    private void HandlePshVPtr(VmOpcode op)
+    private int HandlePshVPtr(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Push64(s.Load<ulong>(s.A)); ++s.Pc; return;
+ s.Push64(s.Load<ulong>(s.ArgA(pc))); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("PshGPtr")]
-    private void HandlePshGPtr(VmOpcode op)
+    private int HandlePshGPtr(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Push64(VmState.Read<ulong>((void*)s.OperandPointer)); s.Pc += 3; return;
+ s.Push64(VmState.Read<ulong>((void*)s.ArgOperandPointer(pc))); return pc + 3;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("PshG4")]
-    private void HandlePshG4(VmOpcode op)
+    private int HandlePshG4(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Push32(VmState.Read<uint>((void*)s.OperandPointer)); s.Pc += 3; return;
+ s.Push32(VmState.Read<uint>((void*)s.ArgOperandPointer(pc))); return pc + 3;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("PGA")]
-    private void HandlePGA(VmOpcode op)
+    private int HandlePGA(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Push64(unchecked((ulong)(nuint)s.OperandPointer)); s.Pc += 3; return;
+ s.Push64(unchecked((ulong)(nuint)s.ArgOperandPointer(pc))); return pc + 3;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("PshNull")]
-    private void HandlePshNull(VmOpcode op)
+    private int HandlePshNull(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Push64(0); ++s.Pc; return;
+ s.Push64(0); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("PshRPtr")]
-    private void HandlePshRPtr(VmOpcode op)
+    private int HandlePshRPtr(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Push64(s.ValueRegister); ++s.Pc; return;
+ s.Push64(s.ValueRegister); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("PopRPtr")]
-    private void HandlePopRPtr(VmOpcode op)
+    private int HandlePopRPtr(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.ValueRegister = s.Pop64(); ++s.Pc; return;
+ s.ValueRegister = s.Pop64(); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("SwapPtr")]
-    private void HandleSwapPtr(VmOpcode op)
+    private int HandleSwapPtr(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
             {
                 ulong first = VmState.Read<ulong>(s.StackPointer);
                 VmState.Write(s.StackPointer, VmState.Read<ulong>(s.StackPointer + 2));
-                VmState.Write(s.StackPointer + 2, first); ++s.Pc; return;
+                VmState.Write(s.StackPointer + 2, first); return pc + 1;
             }
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("CmpPtr")]
-    private void HandleCmpPtr(VmOpcode op)
+    private int HandleCmpPtr(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.Low32 = unchecked((uint)CompareValues(s.Load<ulong>(s.A), s.Load<ulong>(s.B))); s.Pc += 2; return;
+                s.Low32 = unchecked((uint)CompareValues(s.Load<ulong>(s.ArgA(pc)), s.Load<ulong>(s.ArgB(pc)))); return pc + 2;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("COPY")]
-    private void HandleCOPY(VmOpcode op)
+    private int HandleCOPY(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
             {
                 ulong destination = s.Pop64(), source = VmState.Read<ulong>(s.StackPointer);
-                if (destination == 0 || source == 0) { s.Fail("Null pointer access"); return; }
-                NativeMemory.Copy((void*)(nuint)source, (void*)(nuint)destination, (nuint)s.U0 * 4);
-                VmState.Write(s.StackPointer, destination); s.Pc += 2; return;
+                if (destination == 0 || source == 0) { s.Fail("Null pointer access"); return pc; }
+                NativeMemory.Copy((void*)(nuint)source, (void*)(nuint)destination, (nuint)s.ArgU0(pc) * 4);
+                VmState.Write(s.StackPointer, destination); return pc + 2;
             }
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("LDG")]
-    private void HandleLDG(VmOpcode op)
+    private int HandleLDG(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.ValueRegister = unchecked((ulong)(nuint)s.OperandPointer); s.Pc += 3; return;
+ s.ValueRegister = unchecked((ulong)(nuint)s.ArgOperandPointer(pc)); return pc + 3;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("LDV")]
-    private void HandleLDV(VmOpcode op)
+    private int HandleLDV(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.ValueRegister = (ulong)(nuint)s.Local(s.A); ++s.Pc; return;
+ s.ValueRegister = (ulong)(nuint)s.Local(s.ArgA(pc)); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("LoadVObjR")]
-    private void HandleLoadVObjR(VmOpcode op)
+    private int HandleLoadVObjR(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.ValueRegister = unchecked((ulong)(nuint)s.Local(s.A) + (ulong)(long)s.B); s.Pc += 3; return;
+                s.ValueRegister = unchecked((ulong)(nuint)s.Local(s.ArgA(pc)) + (ulong)(long)s.ArgB(pc)); return pc + 3;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("LoadRObjR")]
-    private void HandleLoadRObjR(VmOpcode op)
+    private int HandleLoadRObjR(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
             {
-                ulong pointer = s.Load<ulong>(s.A);
-                if (pointer == 0) { s.Fail("Null pointer access"); return; }
-                s.ValueRegister = unchecked(pointer + (ulong)(long)s.B); s.Pc += 3; return;
+                ulong pointer = s.Load<ulong>(s.ArgA(pc));
+                if (pointer == 0) { s.Fail("Null pointer access"); return pc; }
+                s.ValueRegister = unchecked(pointer + (ulong)(long)s.ArgB(pc)); return pc + 3;
             }
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("LoadThisR")]
-    private void HandleLoadThisR(VmOpcode op)
+    private int HandleLoadThisR(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
             {
                 ulong pointer = VmState.Read<ulong>(s.FramePointer);
-                if (pointer == 0) { s.Fail("Null pointer access"); return; }
-                s.ValueRegister = unchecked(pointer + (ulong)(long)s.A); s.Pc += 2; return;
+                if (pointer == 0) { s.Fail("Null pointer access"); return pc; }
+                s.ValueRegister = unchecked(pointer + (ulong)(long)s.ArgA(pc)); return pc + 2;
             }
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("LdGRdR4")]
-    private void HandleLdGRdR4(VmOpcode op)
+    private int HandleLdGRdR4(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                s.ValueRegister = unchecked((ulong)(nuint)s.OperandPointer);
-                s.Store(s.A, VmState.Read<uint>((void*)s.OperandPointer)); s.Pc += 3; return;
+                s.ValueRegister = unchecked((ulong)(nuint)s.ArgOperandPointer(pc));
+                s.Store(s.ArgA(pc), VmState.Read<uint>((void*)s.ArgOperandPointer(pc))); return pc + 3;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("VAR")]
-    private void HandleVAR(VmOpcode op)
+    private int HandleVAR(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Push64(unchecked((ulong)(long)s.A)); ++s.Pc; return;
+ s.Push64(unchecked((ulong)(long)s.ArgA(pc))); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("GETREF")]
-    private void HandleGETREF(VmOpcode op)
+    private int HandleGETREF(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
             {
-                uint* slot = s.StackPointer + s.U0;
+                uint* slot = s.StackPointer + s.ArgU0(pc);
                 int offset = unchecked((int)VmState.Read<ulong>(slot));
-                VmState.Write(slot, (nuint)(s.FramePointer - offset)); ++s.Pc; return;
+                VmState.Write(slot, (nuint)(s.FramePointer - offset)); return pc + 1;
             }
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("GETOBJREF")]
-    private void HandleGETOBJREF(VmOpcode op)
+    private int HandleGETOBJREF(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
             {
-                uint* slot = s.StackPointer + s.U0;
+                uint* slot = s.StackPointer + s.ArgU0(pc);
                 int offset = unchecked((int)VmState.Read<ulong>(slot));
-                VmState.Write(slot, VmState.Read<ulong>(s.FramePointer - offset)); ++s.Pc; return;
+                VmState.Write(slot, VmState.Read<ulong>(s.FramePointer - offset)); return pc + 1;
             }
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("GETOBJ")]
-    private void HandleGETOBJ(VmOpcode op)
+    private int HandleGETOBJ(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
             {
-                uint* slot = s.StackPointer + s.U0;
+                uint* slot = s.StackPointer + s.ArgU0(pc);
                 int offset = unchecked((int)VmState.Read<ulong>(slot));
                 uint* variable = s.FramePointer - offset;
                 VmState.Write(slot, VmState.Read<ulong>(variable));
-                VmState.Write(variable, 0UL); ++s.Pc; return;
+                VmState.Write(variable, 0UL); return pc + 1;
             }
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("RDSPtr")]
-    private void HandleRDSPtr(VmOpcode op)
+    private int HandleRDSPtr(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
             {
                 ulong pointer = VmState.Read<ulong>(s.StackPointer);
-                if (pointer == 0) { s.Fail("Null pointer access"); return; }
-                VmState.Write(s.StackPointer, VmState.Read<ulong>((void*)(nuint)pointer)); ++s.Pc; return;
+                if (pointer == 0) { s.Fail("Null pointer access"); return pc; }
+                VmState.Write(s.StackPointer, VmState.Read<ulong>((void*)(nuint)pointer)); return pc + 1;
             }
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("CHKREF")]
-    private void HandleCHKREF(VmOpcode op)
+    private int HandleCHKREF(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                if (VmState.Read<ulong>(s.StackPointer) == 0) s.Fail("Null pointer access"); else ++s.Pc;
-                return;
+                if (VmState.Read<ulong>(s.StackPointer) == 0) { s.Fail("Null pointer access"); return pc; }
+                return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("ChkRefS")]
-    private void HandleChkRefS(VmOpcode op)
+    private int HandleChkRefS(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                if (VmState.Read<ulong>((void*)(nuint)VmState.Read<ulong>(s.StackPointer)) == 0) s.Fail("Null pointer access"); else ++s.Pc;
-                return;
+                if (VmState.Read<ulong>((void*)(nuint)VmState.Read<ulong>(s.StackPointer)) == 0) { s.Fail("Null pointer access"); return pc; }
+                return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("ChkNullV")]
-    private void HandleChkNullV(VmOpcode op)
+    private int HandleChkNullV(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                if (s.Load<ulong>(s.A) == 0) s.Fail("Null pointer access"); else ++s.Pc;
-                return;
+                if (s.Load<ulong>(s.ArgA(pc)) == 0) { s.Fail("Null pointer access"); return pc; }
+                return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("ChkNullS")]
-    private void HandleChkNullS(VmOpcode op)
+    private int HandleChkNullS(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                if (VmState.Read<ulong>(s.StackPointer + s.U0) == 0) s.Fail("Null pointer access"); else ++s.Pc;
-                return;
+                if (VmState.Read<ulong>(s.StackPointer + s.ArgU0(pc)) == 0) { s.Fail("Null pointer access"); return pc; }
+                return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("INCi8")]
     [VmOpcode("DECi8")]
-    private void HandleINCi8(VmOpcode op)
+    private int HandleINCi8(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                VmState.Write((void*)(nuint)s.ValueRegister, unchecked((byte)(VmState.Read<byte>((void*)(nuint)s.ValueRegister) + (op == VmOpcode.INCi8 ? 1 : -1)))); ++s.Pc; return;
+                VmState.Write((void*)(nuint)s.ValueRegister, unchecked((byte)(VmState.Read<byte>((void*)(nuint)s.ValueRegister) + (op == VmOpcode.INCi8 ? 1 : -1)))); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("INCi16")]
     [VmOpcode("DECi16")]
-    private void HandleINCi16(VmOpcode op)
+    private int HandleINCi16(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                VmState.Write((void*)(nuint)s.ValueRegister, unchecked((ushort)(VmState.Read<ushort>((void*)(nuint)s.ValueRegister) + (op == VmOpcode.INCi16 ? 1 : -1)))); ++s.Pc; return;
+                VmState.Write((void*)(nuint)s.ValueRegister, unchecked((ushort)(VmState.Read<ushort>((void*)(nuint)s.ValueRegister) + (op == VmOpcode.INCi16 ? 1 : -1)))); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("INCi")]
     [VmOpcode("DECi")]
-    private void HandleINCi(VmOpcode op)
+    private int HandleINCi(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                VmState.Write((void*)(nuint)s.ValueRegister, unchecked(VmState.Read<uint>((void*)(nuint)s.ValueRegister) + (op == VmOpcode.INCi ? 1u : uint.MaxValue))); ++s.Pc; return;
+                VmState.Write((void*)(nuint)s.ValueRegister, unchecked(VmState.Read<uint>((void*)(nuint)s.ValueRegister) + (op == VmOpcode.INCi ? 1u : uint.MaxValue))); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("INCi64")]
     [VmOpcode("DECi64")]
-    private void HandleINCi64(VmOpcode op)
+    private int HandleINCi64(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                VmState.Write((void*)(nuint)s.ValueRegister, unchecked(VmState.Read<ulong>((void*)(nuint)s.ValueRegister) + (op == VmOpcode.INCi64 ? 1UL : ulong.MaxValue))); ++s.Pc; return;
+                VmState.Write((void*)(nuint)s.ValueRegister, unchecked(VmState.Read<ulong>((void*)(nuint)s.ValueRegister) + (op == VmOpcode.INCi64 ? 1UL : ulong.MaxValue))); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("INCf")]
     [VmOpcode("DECf")]
-    private void HandleINCf(VmOpcode op)
+    private int HandleINCf(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                VmState.Write((void*)(nuint)s.ValueRegister, VmState.Read<float>((void*)(nuint)s.ValueRegister) + (op == VmOpcode.INCf ? 1f : -1f)); ++s.Pc; return;
+                VmState.Write((void*)(nuint)s.ValueRegister, VmState.Read<float>((void*)(nuint)s.ValueRegister) + (op == VmOpcode.INCf ? 1f : -1f)); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("INCd")]
     [VmOpcode("DECd")]
-    private void HandleINCd(VmOpcode op)
+    private int HandleINCd(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
-                VmState.Write((void*)(nuint)s.ValueRegister, VmState.Read<double>((void*)(nuint)s.ValueRegister) + (op == VmOpcode.INCd ? 1d : -1d)); ++s.Pc; return;
+                VmState.Write((void*)(nuint)s.ValueRegister, VmState.Read<double>((void*)(nuint)s.ValueRegister) + (op == VmOpcode.INCd ? 1d : -1d)); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("WRTV1")]
-    private void HandleWRTV1(VmOpcode op)
+    private int HandleWRTV1(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- VmState.Write((void*)(nuint)s.ValueRegister, s.Load<byte>(s.A)); ++s.Pc; return;
+ VmState.Write((void*)(nuint)s.ValueRegister, s.Load<byte>(s.ArgA(pc))); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("ADDSi")]
-    private void HandleADDSi(VmOpcode op)
+    private int HandleADDSi(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
             {
                 ulong pointer = VmState.Read<ulong>(s.StackPointer);
-                if (pointer == 0) { s.Fail("Null pointer access"); return; }
-                VmState.Write(s.StackPointer, unchecked(pointer + (ulong)(long)s.A)); s.Pc += 2; return;
+                if (pointer == 0) { s.Fail("Null pointer access"); return pc; }
+                VmState.Write(s.StackPointer, unchecked(pointer + (ulong)(long)s.ArgA(pc))); return pc + 2;
             }
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("WRTV2")]
-    private void HandleWRTV2(VmOpcode op)
+    private int HandleWRTV2(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- VmState.Write((void*)(nuint)s.ValueRegister, s.Load<ushort>(s.A)); ++s.Pc; return;
+ VmState.Write((void*)(nuint)s.ValueRegister, s.Load<ushort>(s.ArgA(pc))); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("WRTV4")]
-    private void HandleWRTV4(VmOpcode op)
+    private int HandleWRTV4(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- VmState.Write((void*)(nuint)s.ValueRegister, s.Load<uint>(s.A)); ++s.Pc; return;
+ VmState.Write((void*)(nuint)s.ValueRegister, s.Load<uint>(s.ArgA(pc))); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("WRTV8")]
-    private void HandleWRTV8(VmOpcode op)
+    private int HandleWRTV8(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- VmState.Write((void*)(nuint)s.ValueRegister, s.Load<ulong>(s.A)); ++s.Pc; return;
+ VmState.Write((void*)(nuint)s.ValueRegister, s.Load<ulong>(s.ArgA(pc))); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("RDR1")]
-    private void HandleRDR1(VmOpcode op)
+    private int HandleRDR1(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Store(s.A, (uint)VmState.Read<byte>((void*)(nuint)s.ValueRegister)); ++s.Pc; return;
+ s.Store(s.ArgA(pc), (uint)VmState.Read<byte>((void*)(nuint)s.ValueRegister)); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("RDR2")]
-    private void HandleRDR2(VmOpcode op)
+    private int HandleRDR2(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Store(s.A, (uint)VmState.Read<ushort>((void*)(nuint)s.ValueRegister)); ++s.Pc; return;
+ s.Store(s.ArgA(pc), (uint)VmState.Read<ushort>((void*)(nuint)s.ValueRegister)); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("RDR4")]
-    private void HandleRDR4(VmOpcode op)
+    private int HandleRDR4(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Store(s.A, VmState.Read<uint>((void*)(nuint)s.ValueRegister)); ++s.Pc; return;
+ s.Store(s.ArgA(pc), VmState.Read<uint>((void*)(nuint)s.ValueRegister)); return pc + 1;
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("RDR8")]
-    private void HandleRDR8(VmOpcode op)
+    private int HandleRDR8(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Store(s.A, VmState.Read<ulong>((void*)(nuint)s.ValueRegister)); ++s.Pc; return;
+ s.Store(s.ArgA(pc), VmState.Read<ulong>((void*)(nuint)s.ValueRegister)); return pc + 1;
     }
 
     [VmOpcode("JMPP")]
-    private void HandleJMPP(VmOpcode op)
+    private void HandleJMPP(VmOpcode op, VmState s)
     {
-        var s = State;
         uint index = s.Load<uint>(s.A);
         foreach (var table in s.Function.Image.Code!.JumpTables)
         {
@@ -551,31 +545,30 @@ internal sealed unsafe partial class VmMachine
         throw new InvalidDataException("Missing jump table metadata.");
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("JLowZ")]
-    private void HandleJLowZ(VmOpcode op)
+    private int HandleJLowZ(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- Branch(s.Low8 == 0); return;
+        return Branch(s, pc, s.Low8 == 0);
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("JLowNZ")]
-    private void HandleJLowNZ(VmOpcode op)
+    private int HandleJLowNZ(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- Branch(s.Low8 != 0); return;
+        return Branch(s, pc, s.Low8 != 0);
     }
 
+    [VmScalar, MethodImpl(MethodImplOptions.AggressiveInlining)]
     [VmOpcode("ClrHi")]
-    private void HandleClrHi(VmOpcode op)
+    private int HandleClrHi(VmOpcode op, VmState s, int pc)
     {
-        var s = State;
- s.Low32 = s.Low8; ++s.Pc; return;
+ s.Low32 = s.Low8; return pc + 1;
     }
 
     [VmOpcode("AllocMem")]
-    private void HandleAllocMem(VmOpcode op)
+    private void HandleAllocMem(VmOpcode op, VmState s)
     {
-        var s = State;
             {
                 nuint length = s.Operand == 0 ? (nuint)1 : s.Operand;
                 void* allocation = NativeMemory.AllocZeroed(checked(length + (nuint)sizeof(nuint)));
@@ -590,9 +583,8 @@ internal sealed unsafe partial class VmMachine
 
     [VmOpcode("SetListSize")]
     [VmOpcode("SetListType")]
-    private void HandleSetListSize(VmOpcode op)
+    private void HandleSetListSize(VmOpcode op, VmState s)
     {
-        var s = State;
             {
                 byte* buffer = (byte*)s.Load<nint>(s.A);
                 VmState.Write(buffer + s.Operand, s.Code[s.Pc + 2]);
@@ -601,9 +593,8 @@ internal sealed unsafe partial class VmMachine
     }
 
     [VmOpcode("PshListElmnt")]
-    private void HandlePshListElmnt(VmOpcode op)
+    private void HandlePshListElmnt(VmOpcode op, VmState s)
     {
-        var s = State;
             {
                 byte* buffer = (byte*)s.Load<nint>(s.A);
                 s.Push64((ulong)(nuint)(buffer + s.Operand));
@@ -612,9 +603,8 @@ internal sealed unsafe partial class VmMachine
     }
 
     [VmOpcode("JitEntry")]
-    private void HandleJitEntry(VmOpcode op)
+    private void HandleJitEntry(VmOpcode op, VmState s)
     {
-        var s = State;
  s.Pc += 3; return;
     }
 
